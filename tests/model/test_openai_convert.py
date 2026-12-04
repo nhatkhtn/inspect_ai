@@ -1,8 +1,11 @@
 """Tests for OpenAI model API conversion functions."""
 
+from typing import cast
+
 from openai.types.chat import (
     ChatCompletion,
     ChatCompletionMessage,
+    ChatCompletionMessageParam,
 )
 from openai.types.chat.chat_completion import Choice
 from openai.types.chat.chat_completion_message_function_tool_call import Function
@@ -36,12 +39,19 @@ from inspect_ai.model import (
 from inspect_ai.model._chat_message import (
     ChatMessageAssistant,
 )
-from inspect_ai.model._model_output import ModelOutput, ModelUsage, StopReason
+from inspect_ai.model._model_output import (
+    ChatCompletionChoice,
+    ModelOutput,
+    ModelUsage,
+    StopReason,
+)
 from inspect_ai.model._openai import (
     chat_message_assistant_from_openai,
+    openai_assistant_content,
     openai_chat_choices,
     openai_completion_usage,
 )
+from inspect_ai.model._openai_convert import messages_from_openai
 from inspect_ai.model._openai_responses import (
     mcp_call_to_tool_use,
     reasoning_from_responses_reasoning,
@@ -480,6 +490,48 @@ def test_openai_chat_choices_stop_reason_to_finish_reason() -> None:
     assert finish_reason("max_tokens") == "length"
     assert finish_reason("model_length") == "length"
     assert finish_reason("stop") == "stop"
+
+
+async def test_openai_chat_choices_keeps_provider_field_reasoning() -> None:
+    """Bridge replies keep reasoning that came from a provider field (vLLM `reasoning`).
+
+    The agent must be able to send it back, and Inspect must then replay it to the
+    provider in the same field.
+    """
+    message = ChatMessageAssistant(
+        content=[
+            ContentReasoning(reasoning="step by step", internal="reasoning"),
+            ContentText(text="answer"),
+        ],
+        model="mock/test",
+    )
+    output = ModelOutput(
+        model="mock/test", choices=[ChatCompletionChoice(message=message)]
+    )
+
+    [choice] = openai_chat_choices(output.choices)
+    assert choice.message.content is not None
+    assert "step by step" in choice.message.content
+
+    [replayed] = await messages_from_openai(
+        [
+            cast(
+                ChatCompletionMessageParam,
+                choice.message.model_dump(mode="json", exclude_none=True),
+            )
+        ],
+        "mock/test",
+    )
+    assert isinstance(replayed, ChatMessageAssistant)
+    assert isinstance(replayed.content, list)
+    reasoning = [c for c in replayed.content if isinstance(c, ContentReasoning)]
+    assert [(r.reasoning, r.internal) for r in reasoning] == [
+        ("step by step", "reasoning")
+    ]
+    assert replayed.text == "answer"
+
+    _, extra_body = openai_assistant_content(replayed)
+    assert extra_body == {"reasoning": "step by step"}
 
 
 async def test_model_output_from_openai_cache_token_normalization() -> None:

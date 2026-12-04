@@ -707,7 +707,13 @@ def openai_chat_choices(choices: list[ChatCompletionChoice]) -> list[Choice]:
     oai_choices: list[Choice] = []
 
     for index, choice in enumerate(choices):
-        content, _ = openai_assistant_content(choice.message)
+        # The agent sees only `content` and `tool_calls`, so reasoning always travels
+        # as a <think> tag: the default handler would move reasoning that came from a
+        # provider field (e.g. vLLM's `reasoning`) into extra_body, which is dropped
+        # here, and the agent could not replay it on the next turn.
+        content, _ = openai_assistant_content(
+            choice.message, reasoning_handler=reasoning_to_think_tag
+        )
         if choice.message.tool_calls:
             tool_calls = [openai_chat_tool_call(tc) for tc in choice.message.tool_calls]
         else:
